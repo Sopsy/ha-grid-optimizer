@@ -1,0 +1,390 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Required data sources",
+        "description": "Select your Nord Pool entry, a configured price area, and sensors for battery level and household power. Prices are calculated in EUR.",
+        "data": {
+          "nordpool_entry": "Nord Pool entry",
+          "area": "Price area",
+          "soc": "Battery level (%)",
+          "load": "Household power",
+          "invert_load": "Invert household power"
+        },
+        "data_description": {
+          "area": "Select or enter an area configured in Nord Pool, for example FI.",
+          "load": "Select measured household demand in W or kW, not net grid power. Grid Optimizer learns a 15-minute forecast from this sensor.",
+          "invert_load": "Turn on if household consumption is reported as negative."
+        }
+      },
+      "reconfigure": {
+        "title": "Required data sources",
+        "description": "Select your Nord Pool entry, a configured price area, and sensors for battery level and household power. Prices are calculated in EUR.",
+        "data": {
+          "nordpool_entry": "Nord Pool entry",
+          "area": "Price area",
+          "soc": "Battery level (%)",
+          "load": "Household power",
+          "invert_load": "Invert household power"
+        },
+        "data_description": {
+          "area": "Select or enter an area configured in Nord Pool, for example FI.",
+          "load": "Select measured household demand in W or kW, not net grid power. Changing the sensor starts a new load forecast profile.",
+          "invert_load": "Turn on if household consumption is reported as negative. Changing this starts a new load forecast profile."
+        }
+      },
+      "optional_sources": {
+        "title": "Optional data sources",
+        "description": "Expand any sections you want to use, or leave all fields blank to continue without them.",
+        "sections": {
+          "battery": {
+            "name": "Battery",
+            "description": "Adjust capacity for aging, latch a low-cell discharge floor, learn top-off time, and estimate stored energy cost.",
+            "data": {
+              "battery_health": "Battery health (%)",
+              "min_cell_voltage": "Minimum cell voltage",
+              "battery_power": "Battery power",
+              "invert_battery_power": "Invert battery power"
+            },
+            "data_description": {
+              "battery_health": "Adjusts usable capacity for battery aging. Select state of health (%), not charge level. Values above 100% are capped at rated capacity.",
+              "min_cell_voltage": "Latches a temporary discharge floor if the weakest cell hits the low-cell threshold. Select the lowest cell voltage in V or mV, not pack voltage.",
+              "battery_power": "Learns the top-off time and estimates the cost per AC kWh delivered by the battery. Select measured DC battery power in W or kW, positive when charging.",
+              "invert_battery_power": "Turn on if the sensor is positive when discharging and negative when charging."
+            }
+          },
+          "grid": {
+            "name": "Grid",
+            "description": "Calculate historical bill savings from cumulative grid import and export meters.",
+            "data": {
+              "grid_import_energy": "Grid import energy",
+              "grid_export_energy": "Grid export energy"
+            },
+            "data_description": {
+              "grid_import_energy": "For past savings, select cumulative energy drawn from the grid in kWh or Wh. Set both grid meters or leave both blank.",
+              "grid_export_energy": "For past savings, select cumulative energy sent to the grid in kWh or Wh. Set both grid meters or leave both blank."
+            }
+          },
+          "solar": {
+            "name": "Solar",
+            "description": "Plan around expected solar generation, separate free solar when pricing battery charging, and refine sunshine learning.",
+            "data": {
+              "pv_forecast": "Solar forecast",
+              "pv_power": "Live solar power",
+              "invert_pv_power": "Invert live solar power",
+              "solar_irradiance": "Solar irradiance"
+            },
+            "data_description": {
+              "pv_forecast": "Plans battery and grid use around expected solar generation. Select a Helios-compatible sensor with datetime and watts in its forecast attribute.",
+              "pv_power": "Refines current solar generation, can substitute for irradiance, and separates free solar when estimating battery output cost. Select solar-only power in W or kW.",
+              "invert_pv_power": "Turn on if measured solar generation is reported as negative.",
+              "solar_irradiance": "Learns how sunshine changes household demand. Select a local sensor in W/m². Falls back to live solar power or weather."
+            }
+          },
+          "heating_and_weather": {
+            "name": "Heating, weather, and workdays",
+            "description": "Improve household demand and transfer-rate accuracy with heating, weather, and workday sources.",
+            "data": {
+              "heating_energy": "Heating electricity meter",
+              "heat_power": "External heat power",
+              "invert_heat_power": "Invert external heat power",
+              "outdoor_temperature": "Outdoor temperature",
+              "weather": "Weather for load forecast",
+              "workday_calendar": "Workday calendar"
+            },
+            "data_description": {
+              "heating_energy": "Learns heating demand separately from other loads. Select cumulative electricity in kWh or Wh for the main heating system, including its backup heater, not heat output.",
+              "heat_power": "Learns how heat from a fireplace or other non-electric source reduces electrical demand. Select live heat output in W or kW, not a kWh total.",
+              "invert_heat_power": "Turn on if heat output is reported as negative.",
+              "outdoor_temperature": "Uses local temperature for current load estimates and learning.",
+              "weather": "Uses hourly temperature and sunshine estimates to forecast household demand. Select a local hourly weather source such as Met.no.",
+              "workday_calendar": "Marks workdays for transfer rates and load forecasting. Use workday events, not holidays. Defaults to Monday–Friday."
+            }
+          }
+        }
+      },
+      "battery": {
+        "title": "Battery and grid limits",
+        "description": "Use AC-side power limits and keep the inverter's own limits and protections enabled.",
+        "data": {
+          "capacity": "Rated battery capacity",
+          "inverter_kw": "Inverter output limit",
+          "charge_kw": "Max charge power",
+          "absorption_kw": "Charge power at 100%",
+          "import_kw": "Grid import limit",
+          "export_kw": "Grid export limit",
+          "low_cell_voltage": "Low-cell voltage threshold",
+          "charge_efficiency": "Charging efficiency",
+          "discharge_efficiency": "Discharging efficiency",
+          "wear": "Battery wear cost"
+        },
+        "data_description": {
+          "capacity": "If you selected a state-of-health sensor, enter the capacity at 100% health. Do not reduce it yourself.",
+          "absorption_kw": "Charge power tapers from the maximum at 90% battery level to this value at 100%. Set both values equal to disable tapering.",
+          "import_kw": "Total grid draw, including household load and battery charging.",
+          "export_kw": "Total export from solar and battery. Set to zero to prohibit all planned export.",
+          "low_cell_voltage": "With a cell voltage sensor, a reading at or below this threshold latches a temporary discharge floor until a confirmed full charge. Follow your battery manufacturer's limits.",
+          "charge_efficiency": "Share of charging energy stored in the battery.",
+          "discharge_efficiency": "Share of stored energy available as AC output when discharging.",
+          "wear": "Cost per kWh of stored energy discharged from the battery."
+        }
+      },
+      "settings": {
+        "title": "Battery levels and electricity tariff",
+        "description": "Enter import fees and taxes before VAT. Use 0 for charges that do not apply. You can change these settings later in Options.",
+        "data": {
+          "minimum_soc": "Minimum battery level",
+          "terminal_soc": "End-of-plan reserve",
+          "full_charge_interval_days": "Full charge interval",
+          "backup_minimum_soc": "Backup discharge floor",
+          "backup_solar": "Use solar for backup runtime",
+          "buy_fee": "Supplier import fee",
+          "tax": "Import taxes",
+          "day_transfer": "Daytime transfer rate",
+          "night_transfer": "Off-peak transfer rate",
+          "vat_percent": "Import VAT",
+          "sell_fee": "Export fee"
+        },
+        "data_description": {
+          "minimum_soc": "Sets the normal discharge floor, not a charge target.",
+          "terminal_soc": "Battery level to keep at the end of the plan. It must be at least the minimum battery level.",
+          "full_charge_interval_days": "Days between confirmed full charges. If no full charge is recorded, one is due on the first valid plan. Use 0 to track without scheduling.",
+          "backup_minimum_soc": "Battery level at which your inverter stops during an outage. Leave blank to use the normal minimum. Only affects the runtime estimate.",
+          "backup_solar": "Include predicted solar in the backup runtime. Turn off if your inverter cannot use solar during an outage.",
+          "buy_fee": "Supplier markup added to the spot price for each imported kWh.",
+          "tax": "Taxes and levies added to each imported kWh, excluding VAT.",
+          "day_transfer": "Network charge for imports from 07:00 to 22:00 on workdays, in Home Assistant's time zone.",
+          "night_transfer": "Network charge for imports outside daytime transfer hours, including non-workdays.",
+          "vat_percent": "VAT applied to the spot price plus all import fees and taxes.",
+          "sell_fee": "Deducted from the spot price for each exported kWh."
+        }
+      }
+    },
+    "error": {
+      "invalid_nordpool": "Select an installed and enabled Nord Pool entry.",
+      "invalid_area": "Enter a price area configured in the selected Nord Pool entry.",
+      "grid_meter_pair": "Select both grid energy meters to track savings, or leave both blank.",
+      "same_grid_meter": "Select a different sensor for grid export than for grid import.",
+      "cannot_connect": "Could not get today's prices from Nord Pool. Check that Nord Pool is running and try again.",
+      "terminal_below_minimum": "The end-of-plan reserve cannot be below the minimum battery level.",
+      "full_charge_interval_not_whole": "Enter a whole number of days.",
+      "charge_above_inverter": "Max charge power cannot exceed the inverter output limit.",
+      "absorption_above_charge": "Charge power at 100% cannot exceed max charge power."
+    },
+    "abort": {
+      "reconfigure_successful": "Grid Optimizer was reconfigured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Battery levels and electricity tariff",
+        "description": "Enter import fees and taxes before VAT. Use 0 for charges that do not apply.",
+        "data": {
+          "minimum_soc": "Minimum battery level",
+          "terminal_soc": "End-of-plan reserve",
+          "full_charge_interval_days": "Full charge interval",
+          "backup_minimum_soc": "Backup discharge floor",
+          "backup_solar": "Use solar for backup runtime",
+          "buy_fee": "Supplier import fee",
+          "tax": "Import taxes",
+          "day_transfer": "Daytime transfer rate",
+          "night_transfer": "Off-peak transfer rate",
+          "vat_percent": "Import VAT",
+          "sell_fee": "Export fee"
+        },
+        "data_description": {
+          "minimum_soc": "Sets the normal discharge floor, not a charge target.",
+          "terminal_soc": "Battery level to keep at the end of the plan. It must be at least the minimum battery level.",
+          "full_charge_interval_days": "Days between confirmed full charges. If no full charge is recorded, one is due on the first valid plan. Use 0 to track without scheduling.",
+          "backup_minimum_soc": "Battery level at which your inverter stops during an outage. Leave blank to use the normal minimum. Only affects the runtime estimate.",
+          "backup_solar": "Include predicted solar in the backup runtime. Turn off if your inverter cannot use solar during an outage.",
+          "buy_fee": "Supplier markup added to the spot price for each imported kWh.",
+          "tax": "Taxes and levies added to each imported kWh, excluding VAT.",
+          "day_transfer": "Network charge for imports from 07:00 to 22:00 on workdays, in Home Assistant's time zone.",
+          "night_transfer": "Network charge for imports outside daytime transfer hours, including non-workdays.",
+          "vat_percent": "VAT applied to the spot price plus all import fees and taxes.",
+          "sell_fee": "Deducted from the spot price for each exported kWh."
+        }
+      }
+    },
+    "error": {
+      "terminal_below_minimum": "The end-of-plan reserve cannot be below the minimum battery level.",
+      "full_charge_interval_not_whole": "Enter a whole number of days."
+    }
+  },
+  "exceptions": {
+    "market_time_zone": { "message": "The Nord Pool delivery time zone is unavailable." },
+    "market_source_invalid": { "message": "The selected Nord Pool entry or price area is no longer valid. Reconfigure Grid Optimizer to select a valid source." },
+    "market_update_failed": { "message": "Could not update Nord Pool prices. Check the Nord Pool integration." },
+    "market_prices_missing": { "message": "Nord Pool has not provided prices for the selected area." }
+  },
+  "issues": {
+    "nordpool_entry_missing": {
+      "title": "Nord Pool entry is missing",
+      "fix_flow": {
+        "step": { "confirm": {
+          "title": "Choose a Nord Pool entry",
+          "description": "The Nord Pool entry selected in Grid Optimizer no longer exists. Add Nord Pool if needed, then reconfigure Grid Optimizer to select it."
+        } },
+        "abort": {
+          "reconfigure_started": "Grid Optimizer's reconfiguration is open.",
+          "entry_unavailable": "This Grid Optimizer entry is no longer available."
+        }
+      }
+    },
+    "nordpool_entry_disabled": {
+      "title": "Nord Pool entry is disabled",
+      "fix_flow": {
+        "step": { "confirm": {
+          "title": "Restore the Nord Pool source",
+          "description": "Enable the selected Nord Pool entry or reconfigure Grid Optimizer to use another enabled Nord Pool entry."
+        } },
+        "abort": {
+          "reconfigure_started": "Grid Optimizer's reconfiguration is open.",
+          "entry_unavailable": "This Grid Optimizer entry is no longer available."
+        }
+      }
+    },
+    "nordpool_area_invalid": {
+      "title": "Nord Pool price area is no longer configured",
+      "fix_flow": {
+        "step": { "confirm": {
+          "title": "Choose a price area",
+          "description": "The selected Nord Pool entry no longer includes this price area. Reconfigure Grid Optimizer to select an area that is available."
+        } },
+        "abort": {
+          "reconfigure_started": "Grid Optimizer's reconfiguration is open.",
+          "entry_unavailable": "This Grid Optimizer entry is no longer available."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "export_loses_money": {
+        "name": "Export loses money"
+      }
+    },
+    "sensor": {
+      "planned_battery_mode": {
+        "name": "Planned battery mode",
+        "state": {
+          "import": "Charge from grid",
+          "export": "Export from battery",
+          "forbid": "Use battery for load",
+          "passthrough": "Hold or charge from solar"
+        },
+        "state_attributes": {
+          "end_soc": { "name": "Charge target (%)" },
+          "discharge_floor": { "name": "Discharge floor (%)" }
+        }
+      },
+      "battery_dispatch_plan": {
+        "name": "Battery dispatch plan",
+        "state_attributes": {
+          "maintenance_deadline": { "name": "Full charge deadline" },
+          "maintenance_top_off_minutes": { "name": "Estimated top-off (minutes)" },
+          "terminal_target_soc": { "name": "End-of-plan target (%)" },
+          "plan": { "name": "Schedule" }
+        }
+      },
+      "planned_imports": {
+        "name": "Planned imports",
+        "state_attributes": {
+          "slot_count": { "name": "Number of slots" },
+          "slots": { "name": "Slot times" }
+        }
+      },
+      "planned_exports": {
+        "name": "Planned exports",
+        "state_attributes": {
+          "slot_count": { "name": "Number of slots" },
+          "slots": { "name": "Slot times" }
+        }
+      },
+      "daily_savings": {
+        "name": "Daily savings",
+        "state_attributes": {
+          "covered_hours": { "name": "Measured hours" },
+          "grid_only_cost": { "name": "Grid-only cost (EUR)" },
+          "import_cost": { "name": "Grid import cost (EUR)" },
+          "export_revenue": { "name": "Grid export revenue (EUR)" }
+        }
+      },
+      "monthly_savings": {
+        "name": "Monthly savings",
+        "state_attributes": {
+          "covered_hours": { "name": "Measured hours" },
+          "grid_only_cost": { "name": "Grid-only cost (EUR)" },
+          "import_cost": { "name": "Grid import cost (EUR)" },
+          "export_revenue": { "name": "Grid export revenue (EUR)" }
+        }
+      },
+      "household_load_forecast": {
+        "name": "Household load forecast",
+        "state_attributes": {
+          "forecast": { "name": "15-minute forecast" }
+        }
+      },
+      "load_forecast_deviation": {
+        "name": "Load forecast deviation",
+        "state_attributes": {
+          "measured_load_w": { "name": "Measured load (W)" },
+          "forecast_load_w": { "name": "Forecast load (W)" },
+          "window_start": { "name": "Quarter start" },
+          "window_end": { "name": "Quarter end" }
+        }
+      },
+      "external_heat_forecast": {
+        "name": "External heat forecast",
+        "state_attributes": {
+          "forecast": { "name": "15-minute forecast" }
+        }
+      },
+      "price_feed_updated": {
+        "name": "Price feed updated",
+        "state_attributes": {
+          "prices": { "name": "Price schedule" }
+        }
+      },
+      "import_price": {
+        "name": "Import price",
+        "state_attributes": {
+          "before_vat": { "name": "Price before VAT (EUR/kWh)" }
+        }
+      },
+      "export_compensation": {
+        "name": "Export compensation"
+      },
+      "effective_battery_capacity": {
+        "name": "Effective battery capacity",
+        "state_attributes": {
+          "rated_capacity_kwh": { "name": "Rated capacity (kWh)" }
+        }
+      },
+      "battery_backup_runtime": {
+        "name": "Battery backup runtime"
+      },
+      "battery_time_to_full": {
+        "name": "Battery time to full"
+      },
+      "battery_output_cost": {
+        "name": "Battery output cost",
+        "state_attributes": {
+          "priced_energy_percent": { "name": "Stored energy with a known cost (%)" }
+        }
+      },
+      "battery_discharge_floor": {
+        "name": "Battery discharge floor",
+        "state_attributes": {
+          "configured_minimum_soc": { "name": "Configured minimum battery level (%)" },
+          "low_cell_discharge_floor": { "name": "Low-cell discharge floor (%)" }
+        }
+      },
+      "last_full_battery_charge": {
+        "name": "Last full battery charge"
+      }
+    }
+  }
+}
