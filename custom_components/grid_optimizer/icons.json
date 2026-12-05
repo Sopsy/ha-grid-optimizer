@@ -1,0 +1,86 @@
+{
+  "config": {
+    "step": {
+      "optional_sources": {
+        "sections": {
+          "battery": "mdi:battery-heart-variant",
+          "grid": "mdi:transmission-tower",
+          "solar": "mdi:solar-power-variant",
+          "heating_and_weather": "mdi:home-thermometer"
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "export_loses_money": {
+        "default": "mdi:cash",
+        "state": {
+          "on": "mdi:cash-minus"
+        }
+      }
+    },
+    "sensor": {
+      "planned_battery_mode": {
+        "default": "mdi:transmission-tower",
+        "state": {
+          "import": "mdi:transmission-tower-export",
+          "export": "mdi:transmission-tower-import",
+          "forbid": "mdi:home-battery",
+          "passthrough": "mdi:solar-power-variant-outline"
+        }
+      },
+      "battery_dispatch_plan": {
+        "default": "mdi:calendar-clock"
+      },
+      "planned_imports": {
+        "default": "mdi:transmission-tower-export"
+      },
+      "planned_exports": {
+        "default": "mdi:transmission-tower-import"
+      },
+      "daily_savings": {
+        "default": "mdi:cash-clock"
+      },
+      "monthly_savings": {
+        "default": "mdi:cash-multiple"
+      },
+      "household_load_forecast": {
+        "default": "mdi:home-analytics"
+      },
+      "load_forecast_deviation": {
+        "default": "mdi:home-analytics"
+      },
+      "external_heat_forecast": {
+        "default": "mdi:fireplace"
+      },
+      "price_feed_updated": {
+        "default": "mdi:cash-clock"
+      },
+      "import_price": {
+        "default": "mdi:currency-eur"
+      },
+      "export_compensation": {
+        "default": "mdi:cash-plus"
+      },
+      "effective_battery_capacity": {
+        "default": "mdi:battery-heart-outline"
+      },
+      "battery_backup_runtime": {
+        "default": "mdi:battery-clock"
+      },
+      "battery_time_to_full": {
+        "default": "mdi:battery-charging"
+      },
+      "battery_output_cost": {
+        "default": "mdi:currency-eur"
+      },
+      "battery_discharge_floor": {
+        "default": "mdi:battery-10"
+      },
+      "last_full_battery_charge": {
+        "default": "mdi:battery-clock"
+      }
+    }
+  }
+}
