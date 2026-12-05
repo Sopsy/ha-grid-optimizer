@@ -1,0 +1,69 @@
+{
+  "entity": {
+    "sensor": {
+      "planned_battery_mode": {
+        "default": "mdi:transmission-tower",
+        "state": {
+          "import": "mdi:transmission-tower-export",
+          "export": "mdi:transmission-tower-import",
+          "forbid": "mdi:home-battery",
+          "passthrough": "mdi:solar-power-variant-outline"
+        }
+      },
+      "level_after_next_grid_charge": {
+        "default": "mdi:battery-clock"
+      },
+      "lowest_planned_battery_sale_price": {
+        "default": "mdi:cash-plus"
+      },
+      "expected_daily_savings": {
+        "default": "mdi:cash-clock"
+      },
+      "expected_monthly_savings": {
+        "default": "mdi:cash-multiple"
+      },
+      "household_load_forecast": {
+        "default": "mdi:home-analytics"
+      },
+      "external_heat_forecast": {
+        "default": "mdi:fireplace"
+      },
+      "price_feed_updated": {
+        "default": "mdi:cash-clock"
+      },
+      "import_price_excl_vat": {
+        "default": "mdi:currency-eur"
+      },
+      "import_taxes": {
+        "default": "mdi:receipt-text-outline"
+      },
+      "export_fee": {
+        "default": "mdi:cash-minus"
+      },
+      "rated_battery_capacity": {
+        "default": "mdi:battery"
+      },
+      "effective_battery_capacity": {
+        "default": "mdi:battery-heart-outline"
+      },
+      "minimum_battery_level": {
+        "default": "mdi:battery-10"
+      },
+      "low_cell_discharge_floor": {
+        "default": "mdi:battery-alert"
+      },
+      "last_full_battery_charge": {
+        "default": "mdi:battery-clock"
+      },
+      "charging_efficiency": {
+        "default": "mdi:battery-arrow-up-outline"
+      },
+      "discharging_efficiency": {
+        "default": "mdi:battery-arrow-down-outline"
+      },
+      "battery_wear_cost": {
+        "default": "mdi:battery-minus-outline"
+      }
+    }
+  }
+}

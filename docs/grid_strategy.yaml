@@ -1,0 +1,540 @@
+- triggers:
+    - platform: event
+      event_type: event_template_reloaded
+    - platform: time_pattern
+      minutes: "/5"
+    - platform: state
+      entity_id:
+        - sensor.electricity_prices
+        - input_number.grid_sell_threshold
+        - input_number.battery_min_soc
+
+  variables:
+    # --- Config parameters ---
+    # Additional buffers to account for fluctuations
+    power_consumption_buffer: 1.0
+    # Used to calculate buy cap for profit, EUR/kWh
+    min_export_profit_margin: 0.02
+
+    # --- Sensors ---
+    vat_rate: "{{ states('input_number.vat_rate') | float(24) / 100 }}"
+    grid_raw_price: "{{ states('sensor.nord_pool_ee_current_price') | float(999) }}"
+    grid_buy_price: "{{ states('sensor.electricity_total_price') | float(999) }}"
+    grid_sell_threshold: "{{ states('input_number.grid_sell_threshold') | float(999) }}"
+    grid_sell_marginal: "{{ states('sensor.electricity_sell_marginal') | float(0) }}"
+    all_prices: "{{ state_attr('sensor.electricity_prices', 'prices') or [] }}"
+    inverter_rated_power: "{{ state_attr('sensor.inverter_device', 'Rated Power') | float(15000) }}"
+    battery_capacity_wh: "{{ max(1000, (states('sensor.battery_capacity') | float(1)) * 1000) | round(0, 'ceil') | int }}"
+    discharging_efficiency: "{{ (states('sensor.battery_discharging_efficiency') | float(95) / 100) | clamp(0.5, 1) }}"
+    charging_efficiency: "{{ (states('sensor.battery_charging_efficiency') | float(95) / 100) | clamp(0.5, 1) }}"
+    battery_soc: "{{ max(0, min(100, states('sensor.inverter_battery') | int(0))) }}"
+    min_soc: "{{ max(0, min(100, states('input_number.battery_min_soc') | int(10))) }}"
+    max_soc: "{{ max(min_soc, min(100, states('sensor.battery_optimal_grid_charge_level') | int(100))) }}"
+    bulk_w: "{{ state_attr('sensor.battery_remaining_charge_time', 'bulk_power') | float(inverter_rated_power) }}"
+    abs_w: "{{ state_attr('sensor.battery_remaining_charge_time', 'absorption_power') | float(inverter_rated_power) * 0.5 }}"
+    battery_energy_cost: "{{ states('sensor.battery_energy_cost') | float(-999) }}"
+    battery_degradation_cost: "{{ states('sensor.battery_degradation_cost') | float(0) }}"
+    load_power_consumption_w: "{{ states('sensor.power_consumption_short_term') | float(1000) }}"
+    export_max_w: "{{ states('number.inverter_grid_max_export_power') | int(15000) }}"
+    solar_remaining_today: "{{ states('sensor.helios_forecast_energy_today_remaining') | float(0) * 1000 }}"
+    solar_forecast: "{{ state_attr('sensor.helios_forecast_power_now', 'forecast') or [] }}"
+
+    # --- Precalculated constants ---
+    strategy_import: "import"
+    strategy_passthrough: "passthrough"
+    strategy_forbid: "forbid"
+    strategy_export: "export"
+    current_time: "{{ now() }}"
+    avg_power_consumption_w_ac: "{{ load_power_consumption_w * power_consumption_buffer }}"
+    avg_power_consumption_w_battery: "{{ avg_power_consumption_w_ac / discharging_efficiency }}"
+    usable_battery_wh: "{{ (battery_capacity_wh * (max_soc - min_soc) / 100) | float(0) }}"
+    current_battery_wh: "{{ (battery_capacity_wh * max(0, battery_soc - min_soc) / 100) | float(0) }}"
+    battery_max_p: "{{ inverter_rated_power / discharging_efficiency }}"
+    mtu_duration: >-
+      {% if all_prices | length >= 2 %}
+        {{ (as_datetime(all_prices[1].t) - as_datetime(all_prices[0].t)).total_seconds() }}
+      {% else %}
+        900
+      {% endif %}
+    mtu_duration_h: "{{ mtu_duration / 3600 }}"
+    hours_left_today: "{{ [((today_at('23:59') - now()).total_seconds() / 3600), 0] | max }}"
+    today_expected_consumption_wh: "{{ load_power_consumption_w * hours_left_today }}"
+    has_solar_coverage: "{{ solar_remaining_today > 0 and solar_remaining_today >= today_expected_consumption_wh }}"
+    export_dc_w: >-
+      {% set max_ac_export = min(export_max_w, max(0, inverter_rated_power - avg_power_consumption_w_ac)) %}
+      {% set required_dc_drain = avg_power_consumption_w_battery + max_ac_export / discharging_efficiency %}
+      {% set actual_dc_drain = min(battery_max_p, required_dc_drain) %}
+      {{ max(0, actual_dc_drain - avg_power_consumption_w_battery) }}
+
+    # --- Biweekly full charge for battery maintenance ---
+    last_full_charge: "{{ as_datetime(states('input_datetime.battery_last_full_charge'), as_datetime(current_time)).astimezone().isoformat() }}"
+    full_charge_requested: "{{ (as_datetime(current_time) - as_datetime(last_full_charge)).days >= 14 }}"
+
+    # --- Future prices including currently active MTU (Market Time Unit) ---
+    prices: >-
+      {% set mtu_min_start = as_datetime(current_time) - timedelta(seconds=mtu_duration) %}
+      {% set ns = namespace(prices=[]) %}
+      {% for price in all_prices %}
+        {% if as_datetime(price.t) > mtu_min_start %}
+          {# --- all_prices is a precalculated list with: --- #}
+          {# t = start_time, p = price including all fees and taxes, but without VAT and r = raw spot price, always lower than p #}
+      
+          {% set mtu_pv = solar_forecast | selectattr('datetime', '>=', as_datetime(price.t).isoformat()) | list | first | default({}) %}
+          {% if 'watts' in mtu_pv %}
+            {% set pv_wh = (mtu_pv['watts'] | float(0) * mtu_duration_h) | round(0, 'floor') %}
+          {% else %}
+            {% set pv_wh = -1 %}
+          {% endif %}
+      
+          {% set ns.prices = ns.prices + [{
+            't': price.t,
+            'p': price.p | float,
+            'r': price.r | float,
+            'pv_wh': pv_wh | int,
+          }] %}
+        {% endif %}
+      {% endfor %}
+      {{ ns.prices | sort(attribute='t') }}
+    mtu_count: "{{ prices | length }}"
+
+    battery_fill_target_wh: >-
+      {% if mtu_count == 0 %}
+        0
+      {% else %}
+        {% set total_load_wh = max(0, avg_power_consumption_w_battery * mtu_count * mtu_duration_h) %}
+        {% set export_mtu_count = prices | selectattr('r', '>=', grid_sell_threshold) | list | length %}
+        {% set export_wh = export_mtu_count * mtu_duration_h * export_dc_w %}
+
+        {{ max(0, min(total_load_wh + export_wh, usable_battery_wh) - current_battery_wh) | round(0, 'ceil') | int }}
+      {% endif %}
+
+    # --- Define the cheap energy threshold (worth it to charge from grid) ---
+    cheap_threshold: >-
+      {% if mtu_count == 0 %}
+        {{ grid_buy_price }}
+      {% elif battery_fill_target_wh <= 0 %}
+        {{ max(0, battery_energy_cost * charging_efficiency) | round(5, 'ceil') }}
+      {% else %}
+        {% set ns = namespace(accumulated_wh=0, threshold=0, fill_target_met=false) %}
+        {% for price in prices | sort(attribute='p') %}
+          {% set ns.accumulated_wh = ns.accumulated_wh + bulk_w * mtu_duration_h %}
+          {% set ns.threshold = price.p %}
+      
+          {% if ns.accumulated_wh >= battery_fill_target_wh %}
+            {% set ns.fill_target_met = true %}
+            {% break %}
+          {% endif %}
+        {% endfor %}
+      
+        {% if ns.fill_target_met %}
+          {{ ns.threshold | round(5, 'ceil') }}
+        {% else %}
+          {# Fill target unreachable: cap at round-trip-adjusted priciest future NET price #}
+          {{ ((prices | map(attribute='p') | list | max) * charging_efficiency * discharging_efficiency) | round(5, 'ceil') }}
+        {% endif %}
+      {% endif %}
+
+    # --- Define the expensive electricity threshold (where we can save money by using battery energy) ---
+    expensive_threshold: >-
+      {% if mtu_count == 0 %}
+        {{ grid_buy_price }}
+      {% else %}
+        {# --- If solar covers all consumption: Opportunity cost of battery is 0 --- #}
+        {% set break_even = battery_degradation_cost / (discharging_efficiency * (1 + vat_rate)) %}
+      
+        {% if not has_solar_coverage %}
+          {# --- No solar coverage: Base cost is the cheapest future grid charge --- #}
+          {% set break_even = break_even + max(0, cheap_threshold / (charging_efficiency * discharging_efficiency)) %}
+        {% endif %}
+      
+        {{ break_even | round(5, 'ceil') }}
+      {% endif %}
+
+    # --- Combine singular MTUs into segments ---
+    price_segments: >-
+      {% if not prices %}
+        {{ [] }}
+      {% else %}
+      
+        {% set ns = namespace(
+          segments=[],
+          strategy=None,
+          start=None,
+          mtu_count=0,
+          import_wh=0,
+          load_wh=0,
+          export_wh=0,
+          pv_wh=0,
+        ) %}
+      
+        {# --- Append a sentinel MTU to end the loop gracefully --- #}
+        {% set sentinel = {
+          't': (as_datetime(prices[-1].t) + timedelta(seconds=mtu_duration)).isoformat(),
+          'p': 999,
+          'r': 0,
+          'pv_wh': 0
+        } %}
+      
+        {% for price in prices + [sentinel] %}
+          {# --- Calculate accumulators and optimal strategy for the current MTU --- #}
+          {% if as_datetime(price.t) > as_datetime(current_time) %}
+            {% set current_mtu_duration = mtu_duration_h %}
+          {% else %}
+            {% set current_mtu_duration = max(0, (as_datetime(price.t) + timedelta(seconds=mtu_duration) - as_datetime(current_time)).total_seconds() / 3600) %}
+          {% endif %}
+      
+          {% set is_sentinel = price.p == 999 %}
+      
+          {% set mtu_import_wh = 0 %}
+          {% set mtu_load_wh = 0 %}
+          {% set mtu_export_wh = 0 %}
+          {% set mtu_pv_wh = price.pv_wh * current_mtu_duration / mtu_duration_h %}
+      
+          {% if is_sentinel %}
+            {# --- EOL (Used only to end the loop by forcing a strategy change) --- #}
+            {% set mtu_strategy = 'EOL' %}
+          {% elif price.r >= grid_sell_threshold %}
+            {# --- EXPORT (Load: Battery, Arbitrage: Sell) --- #}
+            {% set mtu_strategy = strategy_export %}
+            {% set mtu_load_wh = avg_power_consumption_w_battery * current_mtu_duration %}
+            {% set mtu_export_wh = export_dc_w * current_mtu_duration %}
+          {% elif price.p >= expensive_threshold %}
+            {# --- FORBID (Load: Battery, Arbitrage: Idle) --- #}
+            {% set mtu_strategy = strategy_forbid %}
+            {% set mtu_load_wh = avg_power_consumption_w_battery * current_mtu_duration %}
+          {% elif price.p <= cheap_threshold %}
+            {# --- IMPORT (Load: Grid, Arbitrage: Buy) --- #}
+            {% set mtu_strategy = strategy_import %}
+            {% set mtu_import_wh = bulk_w * current_mtu_duration %}
+            {% set mtu_load_wh = avg_power_consumption_w_ac * current_mtu_duration %}
+          {% else %}
+            {# --- PASSTHROUGH (Load: Grid, Arbitrage: Idle) --- #}
+            {% set mtu_strategy = strategy_passthrough %}
+            {% set mtu_load_wh = avg_power_consumption_w_ac * current_mtu_duration %}
+          {% endif %}
+      
+          {# --- Initialize first segment --- #}
+          {% if ns.strategy is none %}
+            {% set ns.strategy = mtu_strategy %}
+            {% set ns.start = max(as_datetime(current_time), as_datetime(price.t)) %}
+          {% endif %}
+      
+          {# --- If strategy has not changed, increase accumulators and continue --- #}
+          {% if ns.strategy == mtu_strategy %}
+            {% set ns.mtu_count = ns.mtu_count + 1 %}
+            {% set ns.import_wh = ns.import_wh + mtu_import_wh %}
+            {% set ns.load_wh = ns.load_wh + mtu_load_wh %}
+            {% set ns.export_wh = ns.export_wh + mtu_export_wh %}
+            {% set ns.pv_wh = ns.pv_wh + mtu_pv_wh %}
+            {% continue %}
+          {% endif %}
+      
+          {# --- Strategy changed: Commit --- #}
+          {# MTU here is the first MTU of the chronologically NEXT segment #}
+          {% set segment_end = as_datetime(price.t) %}
+      
+          {% set ns.segments = ns.segments + [{
+            'strategy': ns.strategy,
+            'is_current': as_datetime(ns.start) <= as_datetime(current_time),
+            'start': ns.start.isoformat(),
+            'end': segment_end.isoformat(), 
+            'duration': (segment_end - ns.start).total_seconds() | round(0, 'ceil') | int,
+            'mtu_count': ns.mtu_count,
+            'import_wh': ns.import_wh | round(0, 'ceil') | int,
+            'load_wh': ns.load_wh | round(0, 'ceil') | int,
+            'export_wh': ns.export_wh | round(0, 'ceil') | int,
+            'pv_wh': ns.pv_wh | round(0, 'floor') | int,
+          }] %}
+      
+          {# --- End of Line, all MTUs taken into account --- #}
+          {% if mtu_strategy == 'EOL' %}
+            {% break %}
+          {% endif %}
+      
+          {# --- Start a new segment, it starts with the current MTU --- #}
+          {% set ns.strategy = mtu_strategy %}
+          {% set ns.start = as_datetime(price.t) %}
+          {% set ns.mtu_count = 1 %}
+          {% set ns.import_wh = mtu_import_wh %}
+          {% set ns.load_wh = mtu_load_wh %}
+          {% set ns.export_wh = mtu_export_wh %}
+          {% set ns.pv_wh = mtu_pv_wh %}
+        {% endfor %}
+      
+        {{ ns.segments }}
+      {% endif %}
+
+    # --- Calculate expensive periods from segments by battery drain and charging ---
+    # Merges too short import segments into one longer expensive period
+    expensive_periods: >-
+      {% if not price_segments %}
+        {{ [] }}
+      {% else %}
+        {% set ns = namespace(
+          start=None,
+          end=None,
+          needed_wh=0,
+          segment_count=0,
+        ) %}
+      
+        {# --- Used to remember the state at the start of an expensive period so it can be committed later --- #}
+        {% set snapshot = namespace(
+          start=None,
+          end=None,
+          needed_wh=0,
+          segment_count=0,
+        ) %}
+      
+        {% set periods = namespace(list=[]) %}
+      
+        {% for segment in price_segments | reverse %}
+          {% set is_drain = segment.strategy in [strategy_forbid, strategy_export] %}
+      
+          {# --- Period end is the end of the chronologically last expensive segment (the first we find) --- #}
+          {% if not ns.end %}
+            {% if is_drain %}
+              {% set ns.end = segment.end %}
+            {% else %}
+              {% continue %}
+            {% endif %}
+          {% endif %}
+      
+          {% set ns.segment_count = ns.segment_count + 1 %}
+          {% set charge_potential_wh = 0 %}
+      
+          {% if is_drain %}
+            {# --- Expensive segment --- #}
+            {# Increase deficit by segment consumption #}
+      
+            {% set ns.start = segment.start %}
+            {% set ns.needed_wh = min(usable_battery_wh, ns.needed_wh + segment.load_wh + segment.export_wh - segment.pv_wh / discharging_efficiency) %}
+            {% set snapshot.start = ns.start %}
+            {% set snapshot.end = ns.end %}
+            {% set snapshot.needed_wh = ns.needed_wh %}
+            {% set snapshot.segment_count = ns.segment_count %}
+          {% elif segment.strategy == strategy_import %}
+            {# --- Cheap segment --- #}
+            {# Calculate charge potential #}
+
+            {% set segment_time_remaining = segment.duration %}
+      
+            {# --- If this is the current segment, reduce needs by remaining battery capacity  ---#}
+            {% set charge_needed_wh = max(0, ns.needed_wh) %}
+            {% if segment.is_current %}
+              {% set charge_needed_wh = charge_needed_wh - current_battery_wh %}
+            {% endif %}
+      
+            {% set soc_needed = min(max_soc, charge_needed_wh / battery_capacity_wh * 100) %}
+      
+            {% set bulk_soc = max(0, min(90, soc_needed)) %}
+            {% set bulk_time_s = min(segment_time_remaining, battery_capacity_wh * bulk_soc / 100 / bulk_w * 3600 if bulk_w > 0 else 0) %}
+            {% set bulk_wh = bulk_time_s * bulk_w / 3600 %}
+            {% set segment_time_remaining = segment_time_remaining - bulk_time_s %}
+      
+            {% set charge_potential_wh = bulk_wh %}
+            {% if soc_needed > 90 %}
+              {% set abs_soc = max(0, soc_needed - 90) %}
+              {% set abs_time_s = min(segment_time_remaining, battery_capacity_wh * abs_soc / 100 / abs_w * 3600 if abs_w > 0 else 0) %}
+              {% set abs_wh = abs_time_s * abs_w / 3600 %}
+              {% set segment_time_remaining = segment_time_remaining - abs_time_s %} 
+              {% set charge_potential_wh = charge_potential_wh + abs_wh %}
+            {% endif %}
+          {% endif %}
+      
+          {# --- Commit the period if the current segment covers the period consumption or we are in the last segment --- #}
+          {% if segment.is_current or charge_potential_wh >= snapshot.needed_wh %}
+            {% set periods.list = periods.list + [{
+              'start': snapshot.start,
+              'end': snapshot.end,
+              'precharge_needed_wh': snapshot.needed_wh | round(0, 'ceil') | int,
+              'segment_count': snapshot.segment_count
+            }] %}
+      
+            {# --- Reset for the next window --- #}
+            {% set ns.start = None %}
+            {% set ns.end = None %}
+            {% set ns.needed_wh = 0 %}
+            {% set ns.segment_count = 0 %}
+            {% set snapshot.start = None %}
+            {% set snapshot.end = None %}
+            {% set snapshot.needed_wh = 0 %}
+            {% set snapshot.segment_count = 0 %}
+          {% else %}
+            {% set ns.needed_wh = ns.needed_wh - charge_potential_wh %}
+          {% endif %}
+        {% endfor %}
+      
+        {{ periods.list | reverse | list }}
+      {% endif %}
+
+    # --- Expensive period helpers ---
+    expensive_period_exists: "{{ expensive_periods | length != 0 }}"
+    expensive_period: "{{ expensive_periods | first if expensive_period_exists else None }}"
+    in_expensive_period: "{{ expensive_period_exists and as_datetime(expensive_period.start) <= as_datetime(current_time) < as_datetime(expensive_period.end) }}"
+
+    # --- Precharge energy needed to cover the next expensive period ---
+    energy_needed_wh: >-
+      {% if full_charge_requested %}
+        {{ battery_capacity_wh }}
+      {% elif expensive_period_exists %}
+        {{ expensive_period.precharge_needed_wh }}
+      {% else %}
+        0
+      {% endif %}
+
+    optimal_soc: >-
+      {% if full_charge_requested %}
+        100
+      {% else %}
+        {% set soc_needed = min(100, min_soc + (energy_needed_wh / battery_capacity_wh * 100)) | round(0, 'ceil') | int %}
+        {{ min(max_soc, max(min_soc, soc_needed)) }}
+      {% endif %}
+
+    required_charge_hours: >-
+      {% if battery_soc >= optimal_soc or mtu_count == 0 %}
+        0
+      {% else %}
+        {% set bulk_remaining = max(0, min(optimal_soc, 90) - battery_soc) %}
+        {% set absorption_remaining = max(0, optimal_soc - max(battery_soc, 90)) %}
+        {% set bulk_time = battery_capacity_wh * bulk_remaining / 100 / bulk_w if bulk_w > 0 else 0 %}
+        {% set absorption_time = battery_capacity_wh * absorption_remaining / 100 / abs_w if abs_w > 0 else 0 %}
+        {{ (bulk_time + absorption_time) | round(2, 'ceil') }}
+      {% endif %}
+
+    mtus_needed: >-
+      {% if required_charge_hours == 0 %}
+        0
+      {% else %}
+        {% set mtus_needed = max(1, (required_charge_hours / mtu_duration_h) | round(0, 'ceil') | int) %}
+      
+        {% if full_charge_requested %}
+          {# --- Add one extra MTU to ensure a full charge --- #}
+          {{ mtus_needed + 1 }}
+        {% else %}
+          {{ mtus_needed }}
+        {% endif %}
+      {% endif %}
+
+    selected_mtus: >-
+      {% if mtu_count == 0 or (not full_charge_requested and (mtus_needed == 0 or not expensive_period_exists)) %}
+        []
+      {% else %}
+        {% if in_expensive_period %}
+          {% set charge_deadline = as_datetime(expensive_period.end) - timedelta(seconds=mtu_duration) %}
+        {% elif expensive_period_exists %}
+          {% set charge_deadline = as_datetime(expensive_period.start) %}
+        {% else %}
+          {% set charge_deadline = as_datetime(prices[-1].t) + timedelta(seconds=mtu_duration) %}
+        {% endif %}
+      
+        {% set valid_prices = prices if full_charge_requested else prices | rejectattr('t', '>=', charge_deadline.isoformat()) | list %}
+        {{ (valid_prices | sort(attribute='p'))[:mtus_needed] | sort(attribute='t') }}
+      {% endif %}
+
+    in_charge_mtu: "{{ mtu_count > 0 and prices[0].t in (selected_mtus | map(attribute='t') | list) }}"
+
+    # --- Proactive Drain Logic for Solar Displacement ---
+    solar_displacement_wh: "{{ max(0, current_battery_wh - usable_battery_wh) }}"
+    has_physical_excess: "{{ solar_displacement_wh > 0 }}"
+    active_sell_threshold: "{{ max(0, grid_sell_threshold, battery_degradation_cost / discharging_efficiency + min_export_profit_margin) | round(5, 'ceil') }}"
+
+    drain_deadline: >-
+      {% if expensive_period_exists and not in_expensive_period %}
+        {{ as_datetime(expensive_period.start) }}
+      {% elif mtu_count > 0 %}
+        {{ as_datetime(prices[-1].t) + timedelta(seconds=mtu_duration) }}
+      {% else %}
+        {{ as_datetime(current_time) + timedelta(hours=24) }}
+      {% endif %}
+
+    mtus_to_drain: >-
+      {% if mtu_count == 0 or solar_displacement_wh <= 0 %}
+        0
+      {% else %}
+
+        {% set ns = namespace(remaining_wh=solar_displacement_wh, count=0) %}
+        {% for price in prices | rejectattr('t', '>=', as_datetime(drain_deadline).isoformat()) | sort(attribute='r', reverse=true) %}
+          {% if ns.remaining_wh <= 0 %}
+            {% break %}
+          {% endif %}
+          {% set drain_rate_w = avg_power_consumption_w_battery + (export_dc_w if price.r >= active_sell_threshold else 0) %}
+          {% set ns.remaining_wh = ns.remaining_wh - drain_rate_w * mtu_duration_h %}
+          {% set ns.count = ns.count + 1 %}
+        {% endfor %}
+        {{ ns.count | int }}
+      {% endif %}
+
+    selected_drain_mtus: >-
+      {% if mtus_to_drain == 0 %}
+        []
+      {% else %}
+        {% set valid_prices = prices | rejectattr('t', '>=', as_datetime(drain_deadline).isoformat()) | list %}
+        {{ (valid_prices | sort(attribute='r', reverse=true))[:mtus_to_drain] | sort(attribute='t') }}
+      {% endif %}
+
+    in_drain_mtu: "{{ mtu_count > 0 and prices[0].t in (selected_drain_mtus | map(attribute='t') | list) }}"
+
+    state: >-
+      {% if grid_buy_price <= 0 or not has_physical_excess and in_charge_mtu %}
+        {{ strategy_import }}
+      {% elif grid_raw_price >= grid_sell_threshold %}
+        {{ strategy_export }}
+      {% elif (in_drain_mtu or has_physical_excess) and grid_raw_price >= active_sell_threshold %}
+        {# --- Smart Export: We have excess (solar or physical) and price covers our smart threshold --- #}
+        {{ strategy_export }}
+      {% elif in_expensive_period or in_drain_mtu or has_physical_excess %}
+        {{ strategy_forbid }}
+      {% else %}
+        {{ strategy_passthrough }}
+      {% endif %}
+
+  sensor:
+    - name: "Grid strategy"
+      unique_id: "grid_strategy"
+      icon: >-
+        {% if state == strategy_import %}
+          mdi:transmission-tower-import
+        {% elif state == strategy_export %}
+          mdi:transmission-tower-export
+        {% elif state == strategy_forbid %}
+          mdi:transmission-tower-off
+        {% else %}
+          mdi:transmission-tower
+        {% endif %}
+      attributes:
+        cheap_threshold: "{{ cheap_threshold }} e"
+        expensive_threshold: "{{ expensive_threshold }} e"
+        active_sell_threshold: "{{ active_sell_threshold }} e"
+        has_solar_coverage: "{{ has_solar_coverage }}"
+        has_physical_excess: "{{ has_physical_excess }}"
+        full_charge_requested: "{{ full_charge_requested }}"
+        usable_battery_wh: "{{ usable_battery_wh }}"
+        energy_needed_wh: "{{ energy_needed_wh }}"
+        solar_displacement_wh: "{{ solar_displacement_wh }}"
+        current_battery_wh: "{{ current_battery_wh }}"
+        battery_fill_target_wh: "{{ battery_fill_target_wh }}"
+        optimal_soc: "{{ optimal_soc }}"
+        required_charge_hours: "{{ required_charge_hours }}"
+        in_expensive_period: "{{ in_expensive_period }}"
+        in_drain_mtu: "{{ in_drain_mtu }}"
+        mtus_needed: "{{ mtus_needed }}"
+        selected_mtus: "{{ selected_mtus }}"
+        selected_drain_mtus: "{{ selected_drain_mtus }}"
+        expensive_periods: "{{ expensive_periods }}"
+        price_segments: "{{ price_segments }}"
+      state: "{{ state }}"
+      availability: >-
+        {{
+          has_value('sensor.electricity_prices')
+          and has_value('sensor.nord_pool_ee_current_price')
+          and has_value('sensor.electricity_total_price')
+          and has_value('sensor.inverter_battery')
+          and has_value('sensor.battery_capacity')
+          and has_value('sensor.battery_remaining_charge_time')
+          and has_value('sensor.battery_optimal_grid_charge_level')
+          and has_value('sensor.power_consumption_short_term')
+          and has_value('number.inverter_grid_max_export_power')
+          and has_value('sensor.battery_energy_cost')
+          and has_value('input_number.grid_sell_threshold')
+          and grid_buy_price != 999
+        }}

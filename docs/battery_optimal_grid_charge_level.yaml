@@ -1,0 +1,89 @@
+- triggers:
+    - platform: event
+      event_type: event_template_reloaded
+    - trigger: time_pattern
+      minutes: /5
+    - trigger: numeric_state
+      id: pv_ended
+      entity_id:
+        - sensor.inverter_pv_power
+      for:
+        hours: 0
+        minutes: 10
+        seconds: 0
+      below: 10
+
+  conditions:
+    - condition: or
+      conditions:
+        - condition: not
+          conditions:
+            - condition: trigger
+              id: pv_ended
+        - condition: sun
+          after: sunset
+
+  variables:
+    safety_margin_kwh: 2
+    max_soc: 100
+    min_soc: "{{ states('input_number.battery_min_soc') | float(10) }}"
+    battery_capacity_kwh: "{{ states('sensor.inverter_battery_capacity') | float(1) }}"
+    day_consumption_kwh: "{{ states('sensor.power_consumption_long_term') | float * 24 / 1000 }}"
+    solar_elevation: "{{ states('sensor.noon_solar_elevation') | float(0) }}"
+
+    shading_factor: >-
+      {% if solar_elevation < 10 %} {{ 0.05 }}
+      {% elif solar_elevation < 15 %} {{ 0.10 }}
+      {% elif solar_elevation < 25 %} {{ 0.20 }}
+      {% elif solar_elevation < 35 %} {{ 0.40 }}
+      {% elif solar_elevation < 40 %} {{ 0.55 }}
+      {% elif solar_elevation < 45 %} {{ 0.70 }}
+      {% elif solar_elevation < 50 %} {{ 0.85 }}
+      {% else %} {{ 0.90 }}
+      {% endif %}
+
+    is_daytime: "{{ as_datetime(state_attr('sun.sun', 'next_setting')) < as_datetime(state_attr('sun.sun', 'next_rising')) }}"
+
+    sunshine_hours: >-
+      {% set sunrise = as_datetime(state_attr('sun.sun', 'next_rising')) %}
+      {% set sunset = as_datetime(state_attr('sun.sun', 'next_setting')) %}
+      
+      {% if is_daytime %}
+        {% set sunrise = now() %}
+      {% endif %}
+      
+      {{ ((sunset - sunrise).total_seconds() / 3600) | round(2) }}
+
+    solar_today_kwh: >-
+      {% if is_daytime %}
+        {% set production = states('sensor.energy_production_today_remaining') | float(0) + states('sensor.energy_production_today_remaining_2') | float(0) %}
+      {% else %}
+        {% set production = states('sensor.energy_production_tomorrow') | float(0) + states('sensor.energy_production_tomorrow_2') | float(0) %}
+      {% endif %}
+      {{ shading_factor * production }}
+
+    daytime_consumption_kwh: "{{ day_consumption_kwh * (sunshine_hours / 24) }}"
+
+    solar_excess_kwh: >-
+      {% set excess = max(solar_today_kwh - daytime_consumption_kwh, 0) %}
+      {% if solar_today_kwh > 10 %}
+        {% set excess = excess + safety_margin_kwh %}
+      {% endif %}
+      {{ excess }}
+
+    target_soc: "{{ max_soc - (solar_excess_kwh / battery_capacity_kwh * 100) }}"
+
+  sensor:
+    - name: "Battery optimal grid charge level"
+      unique_id: "battery_optimal_grid_charge_level"
+      icon: "mdi:battery-charging"
+      unit_of_measurement: "%"
+      state: "{{ min(max_soc, max(min_soc, target_soc)) | round(0, 'floor') | int }}"
+      attributes:
+        day_consumption_kwh: "{{ day_consumption_kwh }}"
+        sunshine_hours: "{{ sunshine_hours }}"
+        solar_today_kwh: "{{ solar_today_kwh }}"
+        daytime_consumption_kwh: "{{ daytime_consumption_kwh }}"
+        solar_excess_kwh: "{{ solar_excess_kwh }}"
+        safety_margin_kwh: "{{ safety_margin_kwh }}"
+        target_soc: "{{ target_soc }}"

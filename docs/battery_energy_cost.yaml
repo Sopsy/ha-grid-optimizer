@@ -1,0 +1,103 @@
+- sensor:
+    # --- Single source of truth ---
+    - name: "Battery charging efficiency"
+      unique_id: "battery_charging_efficiency"
+      icon: "mdi:battery-charging"
+      unit_of_measurement: "%"
+      state: 96
+
+    - name: "Battery discharging efficiency"
+      unique_id: "battery_discharging_efficiency"
+      icon: "mdi:battery-arrow-down"
+      unit_of_measurement: "%"
+      state: 95
+
+    - name: "Battery degradation cost"
+      unique_id: "battery_degradation_cost"
+      icon: "mdi:cash-minus"
+      unit_of_measurement: "EUR/kWh"
+      # Cost per kWh in battery degradation - Cost to replace 10 years in the future / (capacity * cycles)
+      state: "{{ (6000 / (states('sensor.battery_capacity') | float(1) * 6000)) | round(5) }}"
+
+- triggers:
+    - platform: event
+      event_type: event_template_reloaded
+    - platform: state
+      entity_id:
+        - sensor.inverter_battery
+        - sensor.electricity_total_price
+
+  sensor:
+    - name: "Battery energy cost"
+      unique_id: "battery_energy_cost"
+      unit_of_measurement: "EUR/kWh"
+      state_class: "measurement"
+
+      variables:
+        valid_data: >-
+          {{
+            states('sensor.inverter_battery') not in ['unknown', 'unavailable']
+            and states('sensor.electricity_total_price') not in ['unknown', 'unavailable']
+          }}
+
+        charging_efficiency: "{{ states('sensor.battery_charging_efficiency') | int(96) / 100 }}"
+        discharging_efficiency: "{{ states('sensor.battery_discharging_efficiency') | int(95) / 100 }}"
+        soc: "{{ states('sensor.inverter_battery') | int(0) }}"
+        price: "{{ states('sensor.electricity_total_price') | float(0) }}" # Total price without VAT
+        pv_power: "{{ states('sensor.inverter_pv_power') | float(0) }}"
+        load_power: "{{ states('sensor.inverter_load_power') | float(0) }}"
+        battery_power: "{{ states('sensor.inverter_battery_power') | float(0) }}"
+        battery_degradation_cost: "{{ states('sensor.battery_degradation_cost') | float(0.02) }}"
+        current_kwh: "{{ states('sensor.battery_capacity') | float * soc / 100 }}"
+
+        effective_price: >-
+          {% set battery_charge_power = battery_power | abs if battery_power < 0 else 0 %}
+          {% set pv_charge_power = max(0, pv_power - load_power) %}
+          {% set grid_charge_power = max(0, battery_charge_power - pv_charge_power) %}
+          
+          {% if grid_charge_power > 0 %}
+            {% set grid_fraction = grid_charge_power / battery_charge_power %}
+            {{ price * grid_fraction }}
+          {% else %}
+            0
+          {% endif %}
+
+        total_cost: >-
+          {% set prev_kwh = state_attr('sensor.battery_energy_cost', 'stored_kwh') | float(-1) %}
+          {% set prev_cost = state_attr('sensor.battery_energy_cost', 'total_cost') | float(0) %}
+          {% set prev_avg = state_attr('sensor.battery_energy_cost', 'avg_cost') | float(0) %}
+          
+          {% if not valid_data %}
+            {{ max(0, prev_cost) }}
+          {% elif current_kwh == 0 %}
+            0
+          {% elif prev_kwh == -1 and current_kwh > 0 %}
+            {% if prev_avg > 0 %}
+              {# Restore old state #} 
+              {{ current_kwh * prev_avg }}
+            {% else %}
+              {# Initialize with current price #}
+              {{ current_kwh * price / charging_efficiency }}
+            {% endif %}
+          {% elif prev_kwh >= 0 %}
+            {% set delta = current_kwh - prev_kwh %}
+            {% set cost = prev_cost %}
+          
+            {% if delta > 0 %}
+              {% set cost = (cost + (delta * effective_price / charging_efficiency)) | round(5) %}
+            {% elif delta < 0 and prev_kwh > 0 %}
+              {% set cost = (cost - (delta | abs * (prev_cost / prev_kwh))) | round(5) %}
+            {% endif %}
+            {{ cost }}
+          {% endif %}
+
+      attributes:
+        stored_kwh: "{{ current_kwh if valid_data else state_attr('sensor.battery_energy_cost', 'stored_kwh') | float(0) }}"
+        total_cost: "{{ total_cost }}"
+        avg_cost: "{{ (total_cost / current_kwh) if current_kwh > 0 else 0 }}"
+      state: >
+        {% if valid_data and current_kwh > 0 %}
+          {{ (total_cost / current_kwh + battery_degradation_cost) | round(5) }}
+        {% else %}
+         {{ states('sensor.battery_energy_cost') | float(0) }}
+        {% endif %}

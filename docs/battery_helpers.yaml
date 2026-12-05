@@ -1,0 +1,125 @@
+- sensor:
+    - name: "Battery capacity"
+      unique_id: "battery_capacity"
+      icon: "mdi:battery"
+      unit_of_measurement: "kWh"
+      state_class: "measurement"
+      state: 122.88
+
+    - name: Solar remaining today
+      unique_id: solar_remaining_today
+      unit_of_measurement: "kWh"
+      device_class: energy
+      state_class: total
+      state: >-
+        {{ (states('sensor.energy_production_today_remaining') | float(0))
+        + (states('sensor.energy_production_today_remaining_1') | float(0))
+        + (states('sensor.energy_production_today_remaining_2') | float(0))
+        + (states('sensor.energy_production_today_remaining_3') | float(0)) }}
+
+- triggers:
+    - platform: event
+      event_type: event_template_reloaded
+    - trigger: time_pattern
+      minutes: "*"
+
+  sensor:
+    - name: "Battery remaining charge time"
+      unique_id: "battery_remaining_charge_time"
+      icon: "mdi:clock-start"
+      unit_of_measurement: "h"
+      device_class: "duration"
+      variables:
+        charging_efficiency: "{{ state_attr('sensor.battery_efficiency_penalty', 'charge_efficiency') | float(1) }}"
+        # The last 10% charges at a slower rate
+        absorption_charge_power_w: 13000
+        avg_power_consumption_w: "{{ states('sensor.power_consumption_short_term') | float(0) }}"
+        battery_soc: "{{ states('sensor.inverter_battery') | int }}"
+        battery_wh: "{{ states('sensor.battery_capacity') | float * 1000 }}"
+        bulk_power: >
+          {% set batt_v = states('sensor.inverter_battery_voltage') | float(999) %}
+          
+          {% set batt_max_charge_i = states('sensor.bms_1_battery_1_max_charge_current') | float(999) %}
+          {% if battery_soc > 90 and batt_max_charge_i == 0 %}
+            {# Ignore if battery is almost full, then 0 is normal #}
+            {% set batt_max_charge_i = 999 %}
+          {% endif %}
+          
+          {% set inverter_max_charge_i = states('number.inverter_battery_max_charging_current') | float(999) %}
+          {% if inverter_max_charge_i == 0 %}
+            {% set inverter_max_charge_i = 999 %}
+          {% endif %}
+          
+          {% set inverter_max_grid_charge_i = states('number.inverter_battery_grid_charging_current') | float(999) %}
+          {% if inverter_max_grid_charge_i == 0 %}
+            {% set inverter_max_grid_charge_i = 999 %}
+          {% endif %}
+          
+          {% set inverter_max_grid_import = states('number.inverter_grid_max_import_power') | float(999999) %}
+          {% if inverter_max_grid_import == 0 %}
+            {% set inverter_max_grid_import = 999999 %}
+          {% endif %}
+          
+          {{ min(
+            state_attr('sensor.inverter_device', 'Rated Power') | int(999999) * charging_efficiency,
+            (inverter_max_grid_import - avg_power_consumption_w) * charging_efficiency,
+            inverter_max_grid_charge_i * batt_v,
+            inverter_max_charge_i * batt_v,
+            batt_max_charge_i * batt_v
+          ) }}
+        bulk_remaining: "{{ max(0, min(90, 90 - battery_soc)) }}"
+        bulk_time: "{{ battery_wh * (bulk_remaining / 100) / max(1000, bulk_power) }}"
+        absorption_power: "{{ min(absorption_charge_power_w, bulk_power) }}"
+        absorption_remaining: "{{ max(0, min(10, 100 - battery_soc)) }}"
+        absorption_time: "{{ battery_wh * (absorption_remaining / 100) / absorption_power }}"
+      state: "{{ min(99, max(0, bulk_time + absorption_time)) }}"
+      attributes:
+        bulk_power: "{{ bulk_power }}"
+        bulk_remaining: "{{ bulk_remaining }}"
+        bulk_time: "{{ bulk_time }}"
+        absorption_power: "{{ absorption_power }}"
+        absorption_remaining: "{{ absorption_remaining }}"
+        absorption_time: "{{ absorption_time }}"
+        empty_to_full_charge_hours: >
+          {% if bulk_power == 0 %}
+            24
+          {% else %}
+            {% set consumption_based = (avg_power_consumption_w * 24) / bulk_power %}
+            {% set battery_based =
+              (battery_wh * 0.9 / max(bulk_power, 1))
+              +
+              (battery_wh * 0.1 / max(min(absorption_power, bulk_power), 1))
+            %}
+            {{ max(min(consumption_based, battery_based, 24), 0) }}
+          {% endif %}
+      availability: >
+        {{
+          has_value('sensor.inverter_device')
+          and has_value('sensor.inverter_battery')
+        }}
+
+    - name: "Battery remaining runtime"
+      unique_id: "battery_remaining_runtime"
+      icon: "mdi:clock-end"
+      unit_of_measurement: "h"
+      device_class: "duration"
+      variables:
+        discharging_efficiency: "{{ state_attr('sensor.battery_efficiency_penalty', 'discharge_efficiency') | float(1) }}"
+        min_soc: "{{ states('input_number.battery_min_soc') | int }}"
+        avg_power_consumption_w: "{{ states('sensor.power_consumption_short_term') | float(0) / discharging_efficiency }}"
+        battery_soc: "{{ states('sensor.inverter_battery') | int(0) }}"
+        battery_wh: "{{ states('sensor.battery_capacity') | float * 1000 }}"
+        battery_full_runtime_h: "{{ battery_wh / max(avg_power_consumption_w, 0.01) }}"
+        export_power: >
+          {% set grid_power = states('sensor.inverter_grid_power') | float(0) %}
+          {% if grid_power > 0 %}
+            0
+          {% else %}
+            {{ grid_power | abs }}
+          {% endif %}
+        runtime: "{{ max(0, min(99, battery_wh * (battery_soc - min_soc) / 100 / max(0.01, avg_power_consumption_w + export_power))) }}"
+      state: "{{ runtime }}"
+      attributes:
+        export_power: "{{ export_power }}"
+        battery_full_runtime_h: "{{ battery_full_runtime_h }}"
+        empty_at: "{{ now() + timedelta(hours = runtime) }}"

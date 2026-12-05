@@ -1,0 +1,15 @@
+{
+  "domain": "grid_optimizer",
+  "name": "Grid Optimizer",
+  "categories": ["energy"],
+  "codeowners": ["@Sopsy"],
+  "config_flow": true,
+  "dependencies": ["calendar", "nordpool"],
+  "documentation": "https://github.com/Sopsy/ha-grid-optimizer",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Sopsy/ha-grid-optimizer/issues",
+  "requirements": ["scipy==1.18.1"],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

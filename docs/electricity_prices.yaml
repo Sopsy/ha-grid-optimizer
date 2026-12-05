@@ -1,0 +1,98 @@
+- triggers:
+    - trigger: homeassistant
+      event: start
+    #- platform: event
+    #  event_type: event_template_reloaded
+    - trigger: time
+      at: "02:11:02"
+    - trigger: time
+      at: "14:02:10"
+    - trigger: time
+      at: "14:49:53"
+    - trigger: time
+      at: "16:03:35"
+    - platform: state
+      entity_id:
+        - sensor.electricity_taxes
+        - input_number.electricity_buy_marginal
+        - input_number.electricity_transfer_price_daytime
+        - input_number.electricity_transfer_price_nighttime
+
+  variables:
+    area_code: 'EE'
+    taxes: "{{ states('sensor.electricity_taxes') | float(0) }}"
+    marginal: "{{ states('input_number.electricity_buy_marginal') | float(0) }}"
+    transfer_day: "{{ states('input_number.electricity_transfer_price_daytime') | float(0) }}"
+    transfer_night: "{{ states('input_number.electricity_transfer_price_nighttime') | float(0) }}"
+
+  actions:
+    - action: nordpool.get_prices_for_date
+      data:
+        config_entry: "01JV8HZ1QYY4W9TXV41SASCD4T"
+        date: "{{ now().date() }}"
+      response_variable: today_data
+    - action: nordpool.get_prices_for_date
+      data:
+        config_entry: "01JV8HZ1QYY4W9TXV41SASCD4T"
+        date: "{{ now().date() + timedelta(days=1) }}"
+      response_variable: tomorrow_data
+    - action: calendar.get_events
+      target:
+        entity_id: calendar.workday_sensor_calendar
+      data:
+        duration:
+          hours: 36
+        start_date_time: "{{ now() }}"
+      response_variable: calendar_events
+
+  sensor:
+    - name: "Electricity prices"
+      unique_id: "electricity_prices"
+      icon: "mdi:variable"
+      state: "Updated: {{ now().strftime('%c') }}"
+      attributes:
+        prices: >
+          {% set ns = namespace(
+            prices = [],
+            workdays = [],
+            is_workday = False,
+            day_list = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+          ) %}
+          
+          {% if calendar_events is mapping and 'calendar.workday_sensor_calendar' in calendar_events %}
+            {% for e in calendar_events['calendar.workday_sensor_calendar']['events'] %}
+              {% set ns.workdays = ns.workdays + [{
+                'start': as_datetime(e.start).astimezone(),
+                'end': as_datetime(e.end).astimezone()
+              }] %}
+            {% endfor %}
+          {% endif %}
+          
+          {# ---- Calculate prices and sort by time ---- #}
+          {% if not today_data is defined or not area_code in today_data %}
+            {% set today_data = {area_code: []} %}
+          {% endif %}
+          {% if not tomorrow_data is defined or not area_code in tomorrow_data %}
+            {% set tomorrow_data = {area_code: []} %}
+          {% endif %}
+          
+          {% for entry in today_data[area_code] + tomorrow_data[area_code] %}
+            {% set dt = as_datetime(entry.start).astimezone() %}
+          
+            {% set ns.is_workday = False %}
+            {% for day in ns.workdays %}
+              {% if day.start <= dt < day.end %}
+                {% set ns.is_workday = True %}
+              {% endif %}
+            {% endfor %}
+          
+            {% set transfer = transfer_day if ns.is_workday and 7 <= dt.hour < 22 else transfer_night %}
+          
+            {% set p = ((entry.price / 1000) + transfer + marginal + taxes) | round(5) %}
+            {% set ns.prices = ns.prices + [{
+              't': dt.isoformat() | string,
+              'p': p,
+              'r': (entry.price / 1000) | round(5)
+            }] %}
+          {% endfor %}
+          {{ ns.prices | sort(attribute='t') }}
